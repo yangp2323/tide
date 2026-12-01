@@ -5,6 +5,9 @@ import { api, del, post } from "@/lib/api";
 import { AiData, Cfg, Channel, DEFAULT_MODEL } from "@/lib/ai";
 import { Card, Empty, MsgBox, Skeleton, StateLabel, useAction } from "@/lib/ui";
 
+// The id the form uses while a channel is being created and has not been saved yet.
+const NEW = "";
+
 export default function ModelPage() {
   const { confirm } = useFeedback();
   const { busy, msg, run } = useAction();
@@ -13,7 +16,6 @@ export default function ModelPage() {
   const [editId, setEditId] = useState("");
   const editRef = useRef("");
   const [chName, setChName] = useState("");
-  const [newName, setNewName] = useState("");
   const [provider, setProvider] = useState("anthropic");
   const [protocol, setProtocol] = useState("chat_completions");
   const [effort, setEffort] = useState("default");
@@ -68,6 +70,7 @@ export default function ModelPage() {
 
   const c = data?.config;
   const edit = c?.channels?.find((x) => x.id === editId);
+  const creating = !!c && editId === NEW;
   const isActive = !!c && editId === c.active_channel;
   const on = !!c?.enabled;
 
@@ -85,13 +88,23 @@ export default function ModelPage() {
     setApiKey("");
   }
 
-  async function addChannel() {
-    await run("channel", async () => {
-      const r = await post<any>("/api/ai/channels", { name: newName, provider });
-      setNewName("");
-      await load(r.created);
-      return { kind: "good", text: "已新增渠道，填好接口地址和 API Key 并保存后，再选择“设为使用”。" };
-    });
+  // Opens a blank form; nothing is written until it is saved, and no existing channel changes.
+  function startChannel() {
+    selectEdit(NEW);
+    setChName("");
+    setProtocol("chat_completions");
+    setEffort("default");
+    setClaudeThinking("default");
+    setClaudeEffort("default");
+    setClaudeBudget(4096);
+    setStream(false);
+    setModel(DEFAULT_MODEL[provider] || "");
+    setBaseUrl("");
+    setApiKey("");
+  }
+
+  function cancelChannel() {
+    if (c) pickChannel(c.active_channel);
   }
 
   async function useChannel() {
@@ -126,8 +139,7 @@ export default function ModelPage() {
     await run("save", async () => {
       if (provider === "anthropic" && claudeThinking === "enabled" && (!Number.isInteger(claudeBudget) || claudeBudget < 1024 || claudeBudget >= 16000)) throw new Error("Claude 手动思考预算须为 1024–15999 tokens");
       if (provider === "anthropic" && claudeThinking === "disabled" && ["xhigh", "max"].includes(claudeEffort)) throw new Error("xhigh/max 等级下不能关闭思考，请选择自适应模式或降低等级");
-      await post("/api/ai/config", {
-        channel: editId,
+      const fields = {
         name: chName,
         provider,
         api_protocol: protocol,
@@ -139,10 +151,19 @@ export default function ModelPage() {
         model,
         base_url: baseUrl,
         api_key: apiKey || null,
-      });
+      };
+      if (creating) {
+        if (!chName.trim()) throw new Error("先填写渠道名称");
+        const r = await post<any>("/api/ai/channels", fields);
+        setApiKey("");
+        await load(r.created);
+        return { kind: "good", text: `已新增渠道「${chName.trim()}」，原来的渠道没有改动。要用它分析，点「设为使用」。` };
+      }
+      const saved = editId;
+      await post("/api/ai/config", { channel: saved, ...fields });
       setApiKey("");
-      await load();
-      return { kind: "good", text: "已保存。" };
+      await load(saved);
+      return { kind: "good", text: `已保存到渠道「${chName.trim() || edit?.name || ""}」。` };
     });
   }
 
@@ -162,7 +183,8 @@ export default function ModelPage() {
               <div className="ai-channels">
                 <label className="f" htmlFor="aiChannel">API 渠道</label>
                 <div className="ai-channel-row">
-                  <select id="aiChannel" value={editId} onChange={(e) => pickChannel(e.target.value)}>
+                  <select id="aiChannel" value={editId} disabled={!!busy} onChange={(e) => pickChannel(e.target.value)}>
+                    {creating && <option value={NEW}>新渠道（未保存）</option>}
                     {c.channels.map((ch) => (
                       <option key={ch.id} value={ch.id}>
                         {ch.name}
@@ -171,26 +193,39 @@ export default function ModelPage() {
                       </option>
                     ))}
                   </select>
-                  {!isActive && (
-                    <button className="ghost" onClick={useChannel} disabled={busy === "channel" || !edit?.api_key}>
+                  {edit && !isActive && (
+                    <button className="ghost" onClick={useChannel} disabled={!!busy || !edit?.api_key}>
                       设为使用
                     </button>
                   )}
-                  {!isActive && (
-                    <button className="ghost" onClick={removeChannel} disabled={busy === "channel"}>
+                  {edit && !isActive && (
+                    <button className="ghost" onClick={removeChannel} disabled={!!busy}>
                       删除
                     </button>
                   )}
+                  {creating ? (
+                    <button className="ghost" onClick={cancelChannel} disabled={!!busy}>
+                      取消新增
+                    </button>
+                  ) : (
+                    <button className="ghost" onClick={startChannel} disabled={!!busy || c.channels.length >= 8}>
+                      新增渠道
+                    </button>
+                  )}
                 </div>
-                <div className="ai-channel-row">
-                  <input value={newName} maxLength={40} placeholder="新渠道名称，例如：备用中转站" onChange={(e) => setNewName(e.target.value)} />
-                  <button className="ghost" onClick={addChannel} disabled={busy === "channel" || !newName.trim()}>
-                    新增渠道
-                  </button>
-                </div>
-                <p className="hint">下面的接口、模型和 Key 属于当前选中的渠道；分析间隔、风控等设置所有渠道共用，在「交易策略」页设置。分析只用“使用中”的渠道，不会自动切换。</p>
+                <p className="hint">
+                  {creating
+                    ? "正在新增渠道：填好下面的名称、接口、模型和 Key 后点「创建渠道」，现有渠道不会被改动。"
+                    : "下面的接口、模型和 Key 只属于上面选中的渠道，保存会覆盖它；要加一个新的，点「新增渠道」。分析间隔、风控等设置所有渠道共用，在「交易策略」页设置。分析只用“使用中”的渠道，不会自动切换。"}
+                </p>
                 <label className="f" htmlFor="aiChannelName">渠道名称</label>
-                <input id="aiChannelName" value={chName} maxLength={40} onChange={(e) => setChName(e.target.value)} />
+                <input
+                  id="aiChannelName"
+                  value={chName}
+                  maxLength={40}
+                  placeholder={creating ? "例如：备用中转站" : ""}
+                  onChange={(e) => setChName(e.target.value)}
+                />
               </div>
               <div className="seg ai-provider" role="radiogroup" aria-label="接口">
                 <button role="radio" aria-checked={provider === "anthropic"} className={provider === "anthropic" ? "on" : ""} onClick={() => switchProvider("anthropic")}>
@@ -290,11 +325,11 @@ export default function ModelPage() {
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
                 autoComplete="new-password"
-                placeholder="已保存的话，不改就留空"
+                placeholder={creating ? "" : "已保存的话，不改就留空"}
               />
               <div className="row">
-                <button onClick={saveCfg} disabled={busy === "save"}>
-                  {busy === "save" ? "保存中…" : "保存"}
+                <button onClick={saveCfg} disabled={!!busy}>
+                  {busy === "save" ? "保存中…" : creating ? "创建渠道" : `保存到「${edit?.name ?? ""}」`}
                 </button>
               </div>
               <MsgBox m={msg} />

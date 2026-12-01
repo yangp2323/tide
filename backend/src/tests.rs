@@ -583,6 +583,63 @@ async fn execution_is_durable_and_closing_releases_position_slots() {
     assert_eq!(config["active_channel"], "default");
     assert_eq!(config["channels"][1]["model"], "deepseek-chat");
     assert!(config["channels"][1]["api_key"].is_null());
+    // A channel can also be created with all its fields at once; the one in use is untouched.
+    let before = app.store.config().unwrap().ai.channels[0].clone();
+    let r = send(
+        "/ai/channels",
+        "POST",
+        json!({"name":" 中转 ","provider":"openai","api_protocol":"responses","stream":true,
+               "model":"gpt-y","base_url":"http://10.0.0.1:8787","api_key":"sk-full-key-67890"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(r.status(), 200);
+    let config: Value = r.json().await.unwrap();
+    let full = config["created"].as_str().unwrap().to_string();
+    assert_eq!(config["channels"].as_array().unwrap().len(), 3);
+    assert_eq!(config["active_channel"], "default");
+    let saved = app.store.config().unwrap().ai;
+    let ch = saved.channels.iter().find(|c| c.id == full).unwrap();
+    assert_eq!(
+        (ch.name.as_str(), ch.model.as_str(), ch.base_url.as_str()),
+        ("中转", "gpt-y", "http://10.0.0.1:8787")
+    );
+    assert_eq!((ch.api_protocol.as_str(), ch.stream), ("responses", true));
+    assert_eq!(ch.api_key, "sk-full-key-67890");
+    let now = &saved.channels[0];
+    assert_eq!(
+        (now.name.as_str(), now.model.as_str(), now.api_key.as_str()),
+        (
+            before.name.as_str(),
+            before.model.as_str(),
+            before.api_key.as_str()
+        )
+    );
+    // An invalid field rejects the whole channel, and a client cannot choose the id.
+    for bad in [
+        json!({"name":"x","provider":"openai","base_url":"ftp://x"}),
+        json!({"name":"","provider":"openai"}),
+        json!({"name":"x","provider":"openai","api_protocol":"nope"}),
+    ] {
+        let r = send("/ai/channels", "POST", bad).await.unwrap();
+        assert_eq!(r.status(), 400);
+    }
+    let r = send(
+        "/ai/channels",
+        "POST",
+        json!({"name":"y","provider":"openai","id":"default"}),
+    )
+    .await
+    .unwrap();
+    let config: Value = r.json().await.unwrap();
+    assert_ne!(config["created"], "default");
+    let extra = config["created"].as_str().unwrap().to_string();
+    for id in [&full, &extra] {
+        let r = send(&format!("/ai/channels/{}", id), "DELETE", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+    }
     // A channel without a key cannot be put in use.
     let r = send("/ai/channels/select", "POST", json!({"id":spare}))
         .await

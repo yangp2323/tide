@@ -177,6 +177,20 @@ fn ai_public(c: &AiConfig) -> Value {
     v["hooks"]["webhook_set"] = json!(!c.hooks.webhook_token.is_empty());
     v
 }
+/// Fields that belong to a channel rather than to the shared AI settings.
+const CHANNEL_KEYS: [&str; 11] = [
+    "name",
+    "provider",
+    "api_protocol",
+    "reasoning_effort",
+    "claude_thinking",
+    "claude_effort",
+    "claude_thinking_budget",
+    "stream",
+    "model",
+    "api_key",
+    "base_url",
+];
 /// Checks that apply to one channel together with the shared AI settings.
 fn validate_channel(a: &AiConfig, ch: &Channel) -> Result<()> {
     ensure!(
@@ -410,20 +424,6 @@ async fn handle(
         ("POST", "/api/ai/config") => {
             // Model fields belong to a channel (the active one unless `channel` names another);
             // everything else is shared by all channels.
-            const CHANNEL_KEYS: [&str; 12] = [
-                "name",
-                "provider",
-                "api_protocol",
-                "reasoning_effort",
-                "claude_thinking",
-                "claude_effort",
-                "claude_thinking_budget",
-                "stream",
-                "model",
-                "api_key",
-                "base_url",
-                "id",
-            ];
             let obj = body.as_object().context("AI 配置无效")?;
             let target = obj
                 .get("channel")
@@ -530,14 +530,25 @@ async fn handle(
             let provider = body["provider"].as_str().unwrap_or("anthropic");
             ensure!(matches!(provider, "anthropic" | "openai"), "模型服务商无效");
             let mut ch = Channel {
-                id: format!("c{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
-                name: body["name"].as_str().unwrap_or("").trim().into(),
                 provider: provider.into(),
                 ..Channel::default()
             };
             if provider == "openai" {
                 ch.model = "deepseek-chat".into();
             }
+            // A new channel is created with whatever fields the form already holds, so it is
+            // never necessary to fill them into an existing channel first.
+            let mut value = json!(ch);
+            for k in CHANNEL_KEYS {
+                match body.get(k) {
+                    None | Some(Value::Null) => {}
+                    Some(v) if k == "api_key" && v == "" => {}
+                    Some(v) => value[k] = v.clone(),
+                }
+            }
+            let mut ch: Channel = serde_json::from_value(value).context("渠道配置无效")?;
+            ch.id = format!("c{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+            ch.name = ch.name.trim().into();
             validate_channel(&c.ai, &ch)?;
             let id = ch.id.clone();
             c.ai.channels.push(ch);
