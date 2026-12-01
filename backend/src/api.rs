@@ -191,7 +191,10 @@ fn validate_channel(a: &AiConfig, ch: &Channel) -> Result<()> {
     crate::ai::validate_model_options(&probe)?;
     if !probe.base_url.is_empty() {
         let url = url::Url::parse(&probe.base_url)?;
-        ensure!(url.scheme() == "https", "模型接口必须使用 HTTPS");
+        ensure!(
+            matches!(url.scheme(), "http" | "https"),
+            "模型接口地址须以 http:// 或 https:// 开头"
+        );
     }
     Ok(())
 }

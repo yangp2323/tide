@@ -588,6 +588,20 @@ async fn execution_is_durable_and_closing_releases_position_slots() {
         .await
         .unwrap();
     assert_eq!(r.status(), 400);
+    // A plain-HTTP relay is accepted; other schemes are not.
+    for (base, status) in [
+        ("http://38.58.178.114:8787", 200),
+        ("ftp://relay.example.com", 400),
+    ] {
+        let r = send(
+            "/ai/config",
+            "POST",
+            json!({"channel":spare,"api_key":"sk-test-key-12345","base_url":base,"model":"gpt-x"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(r.status(), status, "{base}");
+    }
     let r = send(
         "/ai/config",
         "POST",
